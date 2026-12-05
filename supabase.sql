@@ -1,0 +1,338 @@
+-- =====================================================================
+--  Amor à Casa · Sistema IGL — banco de dados (Supabase)
+--  Rode este arquivo inteiro uma vez no SQL Editor do projeto.
+--  Pode rodar de novo sem perder dados (usa IF NOT EXISTS / OR REPLACE).
+-- =====================================================================
+
+create extension if not exists pgcrypto with schema extensions;
+
+-- ---------------------------------------------------------------------
+-- TABELAS
+-- ---------------------------------------------------------------------
+create table if not exists public.ministerios (
+  id        uuid primary key default gen_random_uuid(),
+  nome      text not null,
+  modulo    text unique,                 -- 'cantina' libera o módulo Cantina
+  criado_em timestamptz not null default now()
+);
+
+create table if not exists public.membros (
+  id        uuid primary key references auth.users(id) on delete cascade,
+  nome      text not null,
+  usuario   text not null unique,
+  telefone  text not null default '',
+  master    boolean not null default false,
+  ativo     boolean not null default true,
+  criado_em timestamptz not null default now()
+);
+
+create table if not exists public.membro_ministerios (
+  membro_id     uuid not null references public.membros(id) on delete cascade,
+  ministerio_id uuid not null references public.ministerios(id) on delete cascade,
+  papel         text not null default 'vendedor' check (papel in ('vendedor','coordenador')),
+  primary key (membro_id, ministerio_id)
+);
+
+create table if not exists public.produtos (
+  id        uuid primary key default gen_random_uuid(),
+  nome      text not null unique,
+  tipo      text not null default 'produzido' check (tipo in ('produzido','revenda')),
+  categoria text not null default 'Outros',
+  unidade   text not null default 'un',
+  custo     numeric(12,4) not null default 0,
+  preco     numeric(12,2) not null default 0,
+  estoque   numeric(12,3) not null default 0,
+  minimo    numeric(12,3) not null default 0,
+  ativo     boolean not null default true,
+  criado_em timestamptz not null default now()
+);
+
+create table if not exists public.caixas (
+  id               uuid primary key default gen_random_uuid(),
+  evento           text not null,
+  data             date not null default (now() at time zone 'America/Cuiaba')::date,
+  troco_inicial    numeric(12,2) not null default 0,
+  status           text not null default 'aberto' check (status in ('aberto','fechado')),
+  aberto_por       uuid references public.membros(id) default auth.uid(),
+  aberto_em        timestamptz not null default now(),
+  dinheiro_contado numeric(12,2),
+  diferenca        numeric(12,2),
+  obs              text not null default '',
+  fechado_por      uuid references public.membros(id),
+  fechado_em       timestamptz
+);
+-- só pode existir um caixa aberto por vez
+create unique index if not exists caixas_um_aberto on public.caixas ((status)) where status = 'aberto';
+
+create table if not exists public.vendas (
+  id        uuid primary key,              -- gerado no aparelho (permite venda offline sem duplicar)
+  data      date not null,
+  forma     text not null,
+  itens     jsonb not null,                -- [{produtoId, nome, qtd, preco, custo}]
+  total     numeric(12,2) not null,
+  obs       text not null default '',
+  caixa_id  uuid references public.caixas(id),
+  membro_id uuid references public.membros(id) default auth.uid(),
+  criado_em timestamptz not null default now()
+);
+create index if not exists vendas_data on public.vendas(data);
+create index if not exists vendas_caixa on public.vendas(caixa_id);
+
+create table if not exists public.despesas (
+  id         uuid primary key default gen_random_uuid(),
+  data       date not null,
+  categoria  text not null,
+  descricao  text not null default '',
+  valor      numeric(12,2) not null check (valor > 0),
+  forma      text not null,
+  produto_id uuid references public.produtos(id),
+  qtd        numeric(12,3) not null default 0,
+  membro_id  uuid references public.membros(id) default auth.uid(),
+  criado_em  timestamptz not null default now()
+);
+create index if not exists despesas_data on public.despesas(data);
+
+create table if not exists public.movimentos (
+  id         uuid primary key default gen_random_uuid(),
+  data       date not null default (now() at time zone 'America/Cuiaba')::date,
+  produto_id uuid references public.produtos(id) on delete cascade,
+  tipo       text not null,
+  qtd        numeric(12,3) not null,
+  obs        text not null default '',
+  membro_id  uuid references public.membros(id),
+  criado_em  timestamptz not null default now()
+);
+
+create table if not exists public.exclusoes (
+  id        uuid primary key default gen_random_uuid(),
+  tabela    text not null,
+  registro  jsonb not null,
+  motivo    text not null,
+  membro_id uuid references public.membros(id) default auth.uid(),
+  criado_em timestamptz not null default now()
+);
+
+-- acesso pela API (as linhas continuam protegidas pelas regras RLS abaixo)
+grant usage on schema public to anon, authenticated;
+grant select, insert, update, delete on all tables in schema public to authenticated;
+
+-- ---------------------------------------------------------------------
+-- FUNÇÕES DE PERMISSÃO
+-- ---------------------------------------------------------------------
+create or replace function public.membro_ativo() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from membros where id = auth.uid() and ativo);
+$$;
+
+create or replace function public.eh_master() returns boolean
+language sql stable security definer set search_path = public as $$
+  select exists (select 1 from membros where id = auth.uid() and ativo and master);
+$$;
+
+create or replace function public.papel_cantina() returns text
+language sql stable security definer set search_path = public as $$
+  select mm.papel
+    from membro_ministerios mm
+    join ministerios mi on mi.id = mm.ministerio_id and mi.modulo = 'cantina'
+    join membros m on m.id = mm.membro_id and m.ativo
+   where mm.membro_id = auth.uid()
+   limit 1;
+$$;
+
+create or replace function public.na_cantina() returns boolean
+language sql stable security definer set search_path = public as $$ select public.papel_cantina() is not null; $$;
+
+create or replace function public.coord_cantina() returns boolean
+language sql stable security definer set search_path = public as $$ select public.papel_cantina() = 'coordenador'; $$;
+
+-- ---------------------------------------------------------------------
+-- SEGURANÇA (RLS)
+-- ---------------------------------------------------------------------
+alter table public.ministerios        enable row level security;
+alter table public.membros            enable row level security;
+alter table public.membro_ministerios enable row level security;
+alter table public.produtos           enable row level security;
+alter table public.caixas             enable row level security;
+alter table public.vendas             enable row level security;
+alter table public.despesas           enable row level security;
+alter table public.movimentos         enable row level security;
+alter table public.exclusoes          enable row level security;
+
+do $$
+declare r record;
+begin
+  for r in select policyname, tablename from pg_policies where schemaname = 'public'
+    and tablename in ('ministerios','membros','membro_ministerios','produtos','caixas','vendas','despesas','movimentos','exclusoes')
+  loop
+    execute format('drop policy %I on public.%I', r.policyname, r.tablename);
+  end loop;
+end $$;
+
+-- ministérios e membros: todo membro ativo lê; só master altera
+create policy min_sel on public.ministerios for select using (membro_ativo());
+create policy min_ins on public.ministerios for insert with check (eh_master());
+create policy min_upd on public.ministerios for update using (eh_master());
+create policy min_del on public.ministerios for delete using (eh_master() and modulo is null);
+
+create policy mem_sel on public.membros for select using (membro_ativo() or id = auth.uid());
+create policy mem_ins on public.membros for insert with check (eh_master());
+create policy mem_upd on public.membros for update using (eh_master());
+
+create policy mm_sel on public.membro_ministerios for select using (membro_ativo());
+create policy mm_ins on public.membro_ministerios for insert with check (eh_master());
+create policy mm_upd on public.membro_ministerios for update using (eh_master());
+create policy mm_del on public.membro_ministerios for delete using (eh_master());
+
+-- produtos: cantina lê; coordenador cadastra e edita
+create policy prod_sel on public.produtos for select using (na_cantina());
+create policy prod_ins on public.produtos for insert with check (coord_cantina());
+create policy prod_upd on public.produtos for update using (coord_cantina());
+
+-- caixas: qualquer integrante da cantina abre, vê e fecha
+create policy cx_sel on public.caixas for select using (na_cantina());
+create policy cx_ins on public.caixas for insert with check (na_cantina());
+create policy cx_upd on public.caixas for update using (na_cantina());
+
+-- vendas: coordenador vê tudo; vendedor vê as próprias e as do caixa aberto
+create policy ven_sel on public.vendas for select using (
+  coord_cantina()
+  or (na_cantina() and (membro_id = auth.uid() or caixa_id in (select id from public.caixas where status = 'aberto')))
+);
+create policy ven_ins on public.vendas for insert with check (na_cantina() and membro_id = auth.uid());
+-- exclusão de venda/despesa só pela função excluir_lancamento (com motivo)
+
+-- despesas, movimentos e exclusões: só coordenador (e master nas exclusões)
+create policy des_sel on public.despesas for select using (coord_cantina());
+create policy des_ins on public.despesas for insert with check (coord_cantina() and membro_id = auth.uid());
+create policy mov_sel on public.movimentos for select using (coord_cantina());
+create policy exc_sel on public.exclusoes for select using (coord_cantina() or eh_master());
+
+-- ---------------------------------------------------------------------
+-- ESTOQUE AUTOMÁTICO
+-- ---------------------------------------------------------------------
+-- venda: baixa o estoque dos itens de revenda
+create or replace function public.trg_venda_estoque() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare i jsonb; p public.produtos;
+begin
+  for i in select * from jsonb_array_elements(new.itens) loop
+    select * into p from produtos where id = (i->>'produtoId')::uuid for update;
+    if found and p.tipo = 'revenda' then
+      update produtos set estoque = estoque - (i->>'qtd')::numeric where id = p.id;
+      insert into movimentos (data, produto_id, tipo, qtd, membro_id)
+      values (new.data, p.id, 'venda', -(i->>'qtd')::numeric, new.membro_id);
+    end if;
+  end loop;
+  return new;
+end $$;
+drop trigger if exists venda_estoque on public.vendas;
+create trigger venda_estoque after insert on public.vendas for each row execute function public.trg_venda_estoque();
+
+-- despesa de compra de revenda: dá entrada no estoque e atualiza o custo médio
+create or replace function public.trg_despesa_estoque() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if new.produto_id is not null and new.qtd > 0 then
+    update produtos
+       set custo = case when estoque > 0 then (estoque * custo + new.valor) / (estoque + new.qtd) else new.valor / new.qtd end,
+           estoque = estoque + new.qtd
+     where id = new.produto_id and tipo = 'revenda';
+    insert into movimentos (data, produto_id, tipo, qtd, obs, membro_id)
+    values (new.data, new.produto_id, 'compra', new.qtd, 'R$ ' || to_char(new.valor / new.qtd, 'FM999G990D00') || ' por unidade', new.membro_id);
+  end if;
+  return new;
+end $$;
+drop trigger if exists despesa_estoque on public.despesas;
+create trigger despesa_estoque after insert on public.despesas for each row execute function public.trg_despesa_estoque();
+
+-- ---------------------------------------------------------------------
+-- FUNÇÕES CHAMADAS PELO APP
+-- ---------------------------------------------------------------------
+-- excluir venda ou despesa: só coordenador, com motivo, desfaz o estoque e registra
+create or replace function public.excluir_lancamento(p_tipo text, p_id uuid, p_motivo text) returns void
+language plpgsql security definer set search_path = public as $$
+declare r jsonb; i jsonb; p public.produtos;
+begin
+  if not coord_cantina() then raise exception 'Somente coordenadores da cantina podem excluir lançamentos.'; end if;
+  if coalesce(trim(p_motivo), '') = '' then raise exception 'Informe o motivo da exclusão.'; end if;
+  if p_tipo = 'venda' then
+    select to_jsonb(v) into r from vendas v where v.id = p_id;
+    if r is null then raise exception 'Venda não encontrada.'; end if;
+    for i in select * from jsonb_array_elements(r->'itens') loop
+      select * into p from produtos where id = (i->>'produtoId')::uuid for update;
+      if found and p.tipo = 'revenda' then
+        update produtos set estoque = estoque + (i->>'qtd')::numeric where id = p.id;
+        insert into movimentos (produto_id, tipo, qtd, obs, membro_id) values (p.id, 'estorno de venda', (i->>'qtd')::numeric, p_motivo, auth.uid());
+      end if;
+    end loop;
+    delete from vendas where id = p_id;
+  elsif p_tipo = 'despesa' then
+    select to_jsonb(d) into r from despesas d where d.id = p_id;
+    if r is null then raise exception 'Despesa não encontrada.'; end if;
+    if r->>'produto_id' is not null and (r->>'qtd')::numeric > 0 then
+      update produtos set estoque = estoque - (r->>'qtd')::numeric where id = (r->>'produto_id')::uuid;
+      insert into movimentos (produto_id, tipo, qtd, obs, membro_id) values ((r->>'produto_id')::uuid, 'estorno de compra', -(r->>'qtd')::numeric, p_motivo, auth.uid());
+    end if;
+    delete from despesas where id = p_id;
+  else
+    raise exception 'Tipo inválido.';
+  end if;
+  insert into exclusoes (tabela, registro, motivo, membro_id) values (p_tipo, r, trim(p_motivo), auth.uid());
+end $$;
+
+-- ajuste manual de estoque (doação, perda, consumo interno, inventário)
+create or replace function public.ajustar_estoque(p_produto uuid, p_tipo text, p_qtd numeric, p_obs text) returns void
+language plpgsql security definer set search_path = public as $$
+declare p public.produtos; delta numeric;
+begin
+  if not coord_cantina() then raise exception 'Somente coordenadores ajustam o estoque.'; end if;
+  select * into p from produtos where id = p_produto for update;
+  if not found or p.tipo <> 'revenda' then raise exception 'Item sem controle de estoque.'; end if;
+  if p_qtd < 0 then raise exception 'Quantidade inválida.'; end if;
+  delta := case p_tipo when 'entrada' then p_qtd when 'inventario' then p_qtd - p.estoque when 'perda' then -p_qtd when 'saida' then -p_qtd end;
+  if delta is null then raise exception 'Tipo de ajuste inválido.'; end if;
+  if p_tipo = 'entrada' and p_qtd > 0 and p.estoque > 0 then
+    update produtos set custo = (estoque * custo) / (estoque + p_qtd) where id = p.id;   -- doação dilui o custo médio
+  end if;
+  update produtos set estoque = estoque + delta where id = p.id;
+  insert into movimentos (produto_id, tipo, qtd, obs, membro_id) values (p.id, p_tipo, delta, coalesce(p_obs, ''), auth.uid());
+end $$;
+
+-- primeiro acesso: o sistema está vazio?
+create or replace function public.sistema_vazio() returns boolean
+language sql stable security definer set search_path = public as $$ select not exists (select 1 from membros); $$;
+
+-- primeiro acesso: quem acabou de se cadastrar vira o master inicial (só funciona com o sistema vazio)
+create or replace function public.criar_primeiro_master(p_nome text, p_usuario text) returns void
+language plpgsql security definer set search_path = public as $$
+begin
+  if auth.uid() is null then raise exception 'Sessão inválida.'; end if;
+  if exists (select 1 from membros) then raise exception 'O sistema já tem administrador.'; end if;
+  insert into membros (id, nome, usuario, master, ativo) values (auth.uid(), p_nome, lower(p_usuario), true, true);
+  insert into membro_ministerios (membro_id, ministerio_id, papel)
+  select auth.uid(), id, 'coordenador' from ministerios where modulo = 'cantina';
+end $$;
+
+-- master redefine a senha de um membro
+create or replace function public.redefinir_senha(p_membro uuid, p_senha text) returns void
+language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if not eh_master() then raise exception 'Somente usuários master redefinem senhas.'; end if;
+  if length(coalesce(p_senha, '')) < 6 then raise exception 'A senha precisa de ao menos 6 caracteres.'; end if;
+  update auth.users set encrypted_password = extensions.crypt(p_senha, extensions.gen_salt('bf')), updated_at = now() where id = p_membro;
+end $$;
+
+revoke execute on function public.excluir_lancamento(text, uuid, text) from anon;
+revoke execute on function public.ajustar_estoque(uuid, text, numeric, text) from anon;
+revoke execute on function public.criar_primeiro_master(text, text) from anon;
+revoke execute on function public.redefinir_senha(uuid, text) from anon;
+grant execute on function public.sistema_vazio() to anon, authenticated;
+
+-- ---------------------------------------------------------------------
+-- DADOS INICIAIS
+-- ---------------------------------------------------------------------
+insert into public.ministerios (nome, modulo)
+select 'Cantina', 'cantina' where not exists (select 1 from public.ministerios where modulo = 'cantina');
+insert into public.ministerios (nome)
+select n from unnest(array['Louvor','Recepção','Mídia','Infantil','Diaconia']) n
+where not exists (select 1 from public.ministerios m where m.nome = n);
