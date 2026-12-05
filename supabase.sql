@@ -409,3 +409,95 @@ select 'Cantina', 'cantina' where not exists (select 1 from public.ministerios w
 insert into public.ministerios (nome)
 select n from unnest(array['Louvor','Recepção','Mídia','Infantil','Diaconia']) n
 where not exists (select 1 from public.ministerios m where m.nome = n);
+
+-- =====================================================================
+--  IGL · migração v3 — reforço de segurança
+--  Pode rodar mais de uma vez.
+-- =====================================================================
+
+-- 1) Funções: nada para quem não fez login (anon herdava de PUBLIC)
+do $$
+declare f text;
+begin
+  foreach f in array array[
+    'public.excluir_lancamento(text, uuid, text)',
+    'public.ajustar_estoque(uuid, text, numeric, text)',
+    'public.criar_primeiro_master(text, text)',
+    'public.redefinir_senha(uuid, text)',
+    'public.salvar_minha_ficha(jsonb)',
+    'public.nomes_membros()',
+    'public.membro_ativo()', 'public.eh_master()', 'public.papel_cantina()', 'public.na_cantina()', 'public.coord_cantina()'
+  ] loop
+    execute format('revoke execute on function %s from public, anon', f);
+    execute format('grant execute on function %s to authenticated', f);
+  end loop;
+end $$;
+-- funções de gatilho não são chamáveis por ninguém pela API
+revoke execute on function public.trg_venda_estoque()   from public, anon, authenticated;
+revoke execute on function public.trg_despesa_estoque() from public, anon, authenticated;
+revoke execute on function public.trg_membro_status()   from public, anon, authenticated;
+-- quem não fez login não mexe em nenhuma tabela
+revoke all on all tables in schema public from anon;
+
+-- 2) Caixa: vendedor só mexe no caixa ABERTO; caixa fechado só o coordenador altera
+drop policy if exists cx_upd on public.caixas;
+create policy cx_upd on public.caixas for update
+  using (coord_cantina() or (na_cantina() and status = 'aberto'))
+  with check (coord_cantina() or na_cantina());
+
+-- 3) Vendas: valores coerentes e só em caixa aberto
+--    (venda feita sem internet pode chegar até 12 h depois do fechamento)
+alter table public.vendas drop constraint if exists vendas_total_ok;
+alter table public.vendas add constraint vendas_total_ok check (total >= 0) not valid;
+
+create or replace function public.trg_venda_valida() returns trigger
+language plpgsql security definer set search_path = public as $$
+declare i jsonb; cx public.caixas;
+begin
+  if jsonb_typeof(new.itens) <> 'array' or jsonb_array_length(new.itens) = 0 then raise exception 'Venda sem itens.'; end if;
+  for i in select * from jsonb_array_elements(new.itens) loop
+    if coalesce((i->>'qtd')::numeric, 0) <= 0 then raise exception 'Quantidade inválida na venda.'; end if;
+    if coalesce((i->>'preco')::numeric, -1) < 0 then raise exception 'Preço inválido na venda.'; end if;
+  end loop;
+  if new.caixa_id is not null then
+    select * into cx from caixas where id = new.caixa_id;
+    if not found then raise exception 'Caixa não encontrado.'; end if;
+    if cx.status = 'fechado' and cx.fechado_em < now() - interval '12 hours' then
+      raise exception 'Este caixa já foi fechado.';
+    end if;
+  end if;
+  return new;
+end $$;
+revoke execute on function public.trg_venda_valida() from public, anon, authenticated;
+drop trigger if exists venda_valida on public.vendas;
+create trigger venda_valida before insert on public.vendas for each row execute function public.trg_venda_valida();
+
+-- 4) Redefinir senha: só de membros cadastrados; senha de outro master não
+create or replace function public.redefinir_senha(p_membro uuid, p_senha text) returns void
+language plpgsql security definer set search_path = public, extensions as $$
+begin
+  if not eh_master() then raise exception 'Somente usuários master redefinem senhas.'; end if;
+  if length(coalesce(p_senha, '')) < 6 then raise exception 'A senha precisa de ao menos 6 caracteres.'; end if;
+  if not exists (select 1 from membros where id = p_membro) then raise exception 'Membro não encontrado.'; end if;
+  if p_membro <> auth.uid() and exists (select 1 from membros where id = p_membro and master) then
+    raise exception 'A senha de outro master só pode ser trocada por ele mesmo.';
+  end if;
+  update auth.users set encrypted_password = extensions.crypt(p_senha, extensions.gen_salt('bf')), updated_at = now() where id = p_membro;
+end $$;
+revoke execute on function public.redefinir_senha(uuid, text) from public, anon;
+grant execute on function public.redefinir_senha(uuid, text) to authenticated;
+
+-- 5) Fichas: o master não consegue tirar o próprio acesso de master por engano
+--    nem deixar o sistema sem nenhum master ativo
+create or replace function public.trg_membro_master_guard() returns trigger
+language plpgsql security definer set search_path = public as $$
+begin
+  if (old.master and old.status = 'ativo') and not (new.master and new.status = 'ativo')
+     and not exists (select 1 from membros where id <> old.id and master and status = 'ativo') then
+    raise exception 'O sistema precisa de ao menos um master ativo.';
+  end if;
+  return new;
+end $$;
+revoke execute on function public.trg_membro_master_guard() from public, anon, authenticated;
+drop trigger if exists membro_master_guard on public.membros;
+create trigger membro_master_guard before update on public.membros for each row execute function public.trg_membro_master_guard();
