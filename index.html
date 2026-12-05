@@ -9,9 +9,9 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-<meta name="apple-mobile-web-app-title" content="Amor à Casa">
+<meta name="apple-mobile-web-app-title" content="IGL">
 <meta name="theme-color" content="#0B0B0B">
-<title>Amor à Casa · Sistema IGL</title>
+<title>IGL · Sistema da Igreja</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@700;800;900&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
 <style>
@@ -145,6 +145,13 @@ td.n,th.n{text-align:right;white-space:nowrap}
 .qty{display:flex;align-items:center;gap:6px}.qty button{width:34px;height:34px;border-radius:8px;border:1px solid var(--bd2);background:#1A1A1A;cursor:pointer}
 .tot{display:flex;justify-content:space-between;align-items:baseline;border-top:1px solid var(--bd2);padding-top:10px}
 .tot b{font:900 30px Nunito,sans-serif;color:var(--or2)}
+.marca{display:flex;align-items:center;gap:10px;width:auto!important}.marca b{display:block;font:900 17px Nunito,sans-serif;color:var(--ink)}.marca small{display:block;color:var(--mu);font-size:12px}
+.ficha{max-width:780px;margin:0 auto;padding:20px 14px 60px;display:flex;flex-direction:column;gap:14px}
+.fhd{display:flex;gap:12px;align-items:center}.fhd b{font:900 18px Nunito,sans-serif}.fhd small{display:block;color:var(--mu);font-size:13px}
+.gbtn{min-height:52px;background:#fff;color:#1f1f1f;border-color:#fff;font-size:16px}.gbtn:hover{background:#f2f2f2;border-color:#f2f2f2}
+.ou{display:flex;align-items:center;gap:12px;color:var(--mu);font-size:12px}.ou::before,.ou::after{content:"";flex:1;height:1px;background:var(--bd2)}
+.aviso{padding:12px;border-radius:10px;background:#2A1A0B;border:1px solid #5A3A1E;color:#FBD3A8;font-size:14px}
+.lnk{background:none;border:0;color:var(--or2);font-weight:600;cursor:pointer;padding:6px 0;min-height:36px}
 .sync{font-size:12px;font-weight:600}.sync.ok{color:var(--ok)}.sync.off{color:#FBC58A}
 .toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:var(--ink);color:#111;padding:12px 18px;border-radius:12px;font-weight:600;z-index:60;box-shadow:0 8px 30px rgba(0,0,0,.5)}
 </style>
@@ -183,9 +190,10 @@ const store = {
 const uid = () => (window.crypto && crypto.randomUUID) ? crypto.randomUUID()
   : 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
 const configurado = !/COLE_AQUI/.test(SUPABASE_URL + SUPABASE_KEY);
-const authOpts = { storageKey: 'igl-auth-v1', persistSession: true, autoRefreshToken: true, detectSessionInUrl: false, lock: async (n, t, fn) => await fn() };
+const authOpts = { storageKey: 'igl-auth-v1', persistSession: true, autoRefreshToken: true, detectSessionInUrl: true, flowType: 'pkce', lock: async (n, t, fn) => await fn() };
 const sb = configurado && window.supabase ? window.supabase.createClient(SUPABASE_URL, SUPABASE_KEY, { auth: authOpts }) : null;
-const vazio = () => ({ ministerios: [], membros: [], produtos: [], vendas: [], despesas: [], movimentos: [], caixas: [], exclusoes: [] });
+let conta = null;
+const vazio = () => ({ nomes: {}, ministerios: [], membros: [], produtos: [], vendas: [], despesas: [], movimentos: [], caixas: [], exclusoes: [] });
 let db = vazio();
 let online = navigator.onLine !== false;
 let telaInicial = 'login';
@@ -223,9 +231,10 @@ async function carregarTudo(){
   const novo = vazio();
   novo.ministerios = mins.map(r => ({ id: r.id, nome: r.nome, modulo: r.modulo }));
   novo.membros = mems.map(r => { const meus = mm.filter(x => x.membro_id === r.id);
-    return { id: r.id, nome: r.nome, usuario: r.usuario, telefone: r.telefone || '', master: r.master, ativo: r.ativo, ministerios: meus.map(x => x.ministerio_id), papeis: Object.fromEntries(meus.map(x => [x.ministerio_id, x.papel])) }; });
+    return { ...r, usuario: r.usuario || '', telefone: r.telefone || '', ativo: r.status === 'ativo', ministerios: meus.map(x => x.ministerio_id), papeis: Object.fromEntries(meus.map(x => [x.ministerio_id, x.papel])) }; });
   const antigo = db; db = novo;
-  const me = novo.membros.find(m => m.id === eu.id) || null;
+  const me = novo.membros.find(m => m.id === conta.id) || null;
+  if (me && me.ativo) { try { const ns = await q(sb.rpc('nomes_membros')); novo.nomes = Object.fromEntries(ns.map(x => [x.id, x.nome])); } catch(e){} }
   if (me && me.ativo && temCantina(me)) {
     const ini = addDias(hoje(), -400);
     const t = [todos('produtos', x => x, 'nome'), todos('vendas', x => x.gte('data', ini)), todos('caixas', x => x.gte('data', ini), 'aberto_em')];
@@ -290,7 +299,7 @@ const addDias = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d
 const dataBR = iso => iso ? iso.slice(8,10) + '/' + iso.slice(5,7) + '/' + iso.slice(2,4) : '';
 const diasEntre = (a, b) => Math.round((new Date(b + 'T12:00:00') - new Date(a + 'T12:00:00')) / 864e5);
 const soma = (arr, f) => arr.reduce((a, x) => a + (typeof f === 'function' ? f(x) : x[f]), 0);
-const nomeMembro = id => (db.membros.find(m => m.id === id) || {}).nome || '—';
+const nomeMembro = id => (db.nomes && db.nomes[id]) || (db.membros.find(m => m.id === id) || {}).nome || '—';
 const prod = id => db.produtos.find(x => x.id === id);
 const TIPOS = { produzido: 'Produzido', revenda: 'Revenda' };
 /* estoque só para itens de revenda (água, refri…); produzidos são feitos na hora */
@@ -319,6 +328,7 @@ const PERIODOS = [['hoje','Hoje'],['7','7 dias'],['mes','Este mês'],['30','30 d
 const ICON = {
   home: '<path d="M3 11l9-8 9 8M5 10v10h14V10"/>',
   cup: '<path d="M4 8h13v5a6 6 0 0 1-6 6h-1a6 6 0 0 1-6-6V8zM17 10h2a2 2 0 0 1 0 4h-2M8 2v3M12 2v3"/>',
+  user: '<path d="M20 21a8 8 0 0 0-16 0M12 13a5 5 0 1 0 0-10 5 5 0 0 0 0 10"/>',
   users: '<path d="M16 20v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M9 10a4 4 0 1 0 0-8 4 4 0 0 0 0 8M22 20v-2a4 4 0 0 0-3-3.9M16 2.1a4 4 0 0 1 0 7.8"/>',
   out: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
   key: '<path d="M15 7a4 4 0 1 1-3.5 6L5 19.5 3 21M8 16l2 2"/>',
@@ -338,7 +348,7 @@ const ehCoord = u => papelCantina(u) === 'coordenador';
 const caixaAberto = () => db.caixas.find(c => c.status === 'aberto');
 const hora = iso => iso ? new Date(iso).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }) : '';
 const kpiH = (l, v, s = '', cls = '') => '<div class="kpi"><div class="l">' + l + '</div><div class="v ' + cls + '">' + v + '</div><div class="s">' + s + '</div></div>';
-const ehMaster = u => !!u && u.master;
+const ehMaster = u => !!u && u.master && u.status === 'ativo';
 function pode(view){ if (view === 'cantina') return temCantina(eu); if (view === 'admin') return ehMaster(eu); return true; }
 
 /* =========================================================
@@ -350,38 +360,105 @@ function rotularTabelas(){ document.querySelectorAll('table.stack').forEach(t =>
 function limparCharts(){ charts.forEach(c => c.destroy()); charts = []; }
 function render(){
   limparCharts();
-  if (!eu) { $('#app').innerHTML = telaLogin(); $('#lu')?.focus(); return; }
+  if (!conta) { $('#app').innerHTML = telaLogin(); $('#lu')?.focus(); return; }
+  if (st.fase === 'ficha') { $('#app').innerHTML = telaFicha(); window.scrollTo(0, 0); return; }
+  if (st.fase === 'aguardando' || !eu) { $('#app').innerHTML = telaAguardando(); return; }
   if (!pode(st.view)) st.view = 'inicio';
   const navs = [['inicio','Início','home','Início']];
   if (temCantina(eu)) navs.push(['cantina','Cantina','cup','Cantina']);
   if (ehMaster(eu)) navs.push(['admin','Membros e acessos','users','Membros']);
   const conteudo = st.view === 'cantina' ? telaCantina() : st.view === 'admin' ? telaAdmin() : telaInicio();
-  $('#app').innerHTML = '<div class="shell"><nav class="side" aria-label="Menu principal"><img class="lg" src="' + LOGO_H + '" alt="Amor à Casa — Cantina IGL">' +
+  $('#app').innerHTML = '<div class="shell"><nav class="side" aria-label="Menu principal">' + marca('lado') +
     navs.map(([v,l,i,c]) => '<button class="nav' + (st.view === v ? ' on' : '') + '" data-go="' + v + '">' + ic(i) + '<span class="lfull">' + l + '</span><span class="lshort">' + c + '</span></button>').join('') +
     '<div class="ubox"><div class="who">Olá,<br><b>' + esc(eu.nome) + '</b>' + (eu.master ? ' <span class="tag t-or">Master</span>' : '') + '<div class="syncbox">' + statusSync() + '</div></div>' +
-    '<div class="row"><button class="btn sm" data-act="minhaSenha">' + ic('key',16) + 'Senha</button><button class="btn sm" data-act="sair">' + ic('out',16) + 'Sair</button></div></div></nav>' +
-    '<main class="main"><header class="mtop"><img src="' + LOGO_R + '" alt="Amor à Casa"><div class="nm"><b>' + esc(eu.nome) + '</b><span class="syncbox">' + statusSync() + '</span></div><button class="btn" data-act="minhaSenha" aria-label="Trocar senha">' + ic('key',18) + '</button><button class="btn" data-act="sair" aria-label="Sair">' + ic('out',18) + '</button></header>' + conteudo + '</main></div>';
+    '<div class="row"><button class="btn sm" data-act="meuCadastro">' + ic('user',16) + 'Cadastro</button><button class="btn sm" data-act="minhaSenha">' + ic('key',16) + 'Senha</button><button class="btn sm" data-act="sair">' + ic('out',16) + 'Sair</button></div></div></nav>' +
+    '<main class="main"><header class="mtop">' + marca('mini') + '<div class="nm"><b>' + esc(eu.nome) + '</b><span class="syncbox">' + statusSync() + '</span></div><button class="btn" data-act="meuCadastro" aria-label="Meu cadastro">' + ic('user',18) + '</button><button class="btn" data-act="minhaSenha" aria-label="Trocar senha">' + ic('key',18) + '</button><button class="btn" data-act="sair" aria-label="Sair">' + ic('out',18) + '</button></header>' + conteudo + '</main></div>';
   rotularTabelas();
   if (st.view === 'cantina' && st.tabC === 'anal') desenharGraficos();
 }
 
 /* ---------- LOGIN ---------- */
+function marca(t){
+  const c = s => '<svg width="' + s + '" height="' + s + '" viewBox="0 0 100 100" role="img" aria-label="Igreja Geração Livre"><circle cx="50" cy="50" r="48" fill="#F07A12"/><circle cx="50" cy="50" r="40" fill="none" stroke="#140A02" stroke-opacity=".22" stroke-width="2"/><text x="50" y="61" text-anchor="middle" font-family="Nunito, Arial, sans-serif" font-weight="900" font-size="32" fill="#140A02">IGL</text></svg>';
+  if (t === 'mini') return c(40);
+  if (t === 'lado') return '<div class="lg marca">' + c(46) + '<div><b>Geração Livre</b><small>Igreja · IGL</small></div></div>';
+  return c(t === 'media' ? 72 : 130);
+}
+const G = '<svg width="20" height="20" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="M6.3 14.7l6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>';
 function telaLogin(){
-  const arte = '<section class="art"><img src="' + LOGO_H + '" alt="Amor à Casa — Cantina IGL"><p>Sistema da igreja. Entre com seu usuário e senha para acessar os módulos do seu ministério.</p></section>';
-  const rodape = '<p class="hint" style="font-style:italic">“Fazei tudo como ao Senhor” · Cl 3:23</p><p class="hint">v' + VERSAO + '</p>';
+  const arte = '<section class="art">' + marca('grande') + '<h1 style="font-size:clamp(30px,4vw,44px);font-weight:900;text-align:center">Igreja Geração Livre</h1><p>Sistema da igreja. Entre para acessar seu cadastro e os módulos do seu ministério.</p></section>';
+  const rodape = '<p class="hint">IGL · Sistema da Igreja · v' + VERSAO + '</p>';
   if (telaInicial === 'config' || telaInicial === 'semlib') return '<div class="login">' + arte + '<section class="frm"><div style="max-width:420px;display:flex;flex-direction:column;gap:14px"><h1 style="font-size:30px;font-weight:900">' + (telaInicial === 'config' ? 'Falta configurar' : 'Sem conexão') + '</h1>' +
-    (telaInicial === 'config' ? '<p style="margin:0;color:var(--mu2)">Abra o <b>index.html</b> e preencha <b>SUPABASE_URL</b> e <b>SUPABASE_KEY</b> com os dados do projeto (Supabase › Project Settings › API).</p>' : '<p style="margin:0;color:var(--mu2)">Não foi possível carregar o sistema. Conecte à internet e abra de novo.</p>') + rodape + '</div></section></div>';
-  if (telaInicial === 'primeiro') return '<div class="login">' + arte + '<section class="frm"><form id="fprim" autocomplete="off"><div><h1 style="font-size:30px;font-weight:900">Primeiro acesso</h1><p style="margin:6px 0 0;color:var(--mu)">Crie o administrador master do sistema.</p></div><div id="lerr"></div>' +
-    '<label class="fld">Seu nome<input id="pnm"></label><label class="fld">Usuário (login)<input id="pus" autocapitalize="none" placeholder="ex.: rogerio"></label>' +
-    '<label class="fld">Senha<input id="pss" type="password" autocomplete="new-password"></label><label class="fld">Repita a senha<input id="pss2" type="password" autocomplete="new-password"></label>' +
-    '<button class="btn pri" style="min-height:52px;font-size:17px" type="button" data-act="primeiro">Criar administrador</button>' + rodape + '</form></section></div>';
+    (telaInicial === 'config' ? '<p style="margin:0;color:var(--mu2)">Abra o <b>index.html</b> e preencha <b>SUPABASE_URL</b> e <b>SUPABASE_KEY</b>.</p>' : '<p style="margin:0;color:var(--mu2)">Não foi possível carregar o sistema. Conecte à internet e abra de novo.</p>') + rodape + '</div></section></div>';
+  const criar = st.modo === 'criar';
   return '<div class="login">' + arte +
-  '<section class="frm"><form id="flogin" autocomplete="on"><div><h1 style="font-size:34px;font-weight:900">Entrar</h1><p style="margin:6px 0 0;color:var(--mu)">Acesso único para todos os membros.</p></div>' +
+  '<section class="frm"><form id="flogin" autocomplete="on"><div><h1 style="font-size:34px;font-weight:900">' + (criar ? 'Criar conta' : 'Entrar') + '</h1><p style="margin:6px 0 0;color:var(--mu)">' + (criar ? 'Depois você preenche sua ficha de membro.' : 'Acesso único para todos os membros.') + '</p></div>' +
+  (st.vazio ? '<div class="aviso">Primeiro acesso: o primeiro cadastro do sistema será o administrador master.</div>' : '') +
   '<div id="lerr"></div>' +
-  '<label class="fld">Usuário<input id="lu" name="usuario" autocomplete="username" autocapitalize="none" required></label>' +
-  '<label class="fld">Senha<input id="ls" name="senha" type="password" autocomplete="current-password" required></label>' +
-  '<button class="btn pri" style="min-height:52px;font-size:17px" type="button" data-act="login">Entrar</button>' +
-  '<p class="hint">Esqueceu a senha? Peça a um usuário master para redefinir.</p>' + rodape + '</form></section></div>';
+  '<button class="btn gbtn" type="button" data-act="google">' + G + (criar ? 'Criar conta com Google' : 'Entrar com Google') + '</button>' +
+  '<div class="ou">ou com usuário e senha</div>' +
+  '<label class="fld">Usuário<input id="lu" name="usuario" autocomplete="username" autocapitalize="none" required' + (criar ? ' placeholder="ex.: maria.souza"' : '') + '></label>' +
+  '<label class="fld">Senha<input id="ls" name="senha" type="password" autocomplete="' + (criar ? 'new-password' : 'current-password') + '" required></label>' +
+  (criar ? '<label class="fld">Repita a senha<input id="ls2" type="password" autocomplete="new-password"></label>' : '') +
+  '<button class="btn pri" style="min-height:52px;font-size:17px" type="button" data-act="' + (criar ? 'criarConta' : 'login') + '">' + (criar ? 'Criar conta' : 'Entrar') + '</button>' +
+  '<button class="lnk" type="button" data-act="modo">' + (criar ? 'Já tenho conta: entrar' : 'Não tem conta? Criar com usuário e senha') + '</button>' +
+  (criar ? '' : '<p class="hint">Esqueceu a senha? Peça a um usuário master para redefinir.</p>') + rodape + '</form></section></div>';
+}
+const SEXOS = ['Feminino', 'Masculino'];
+const ESTADOS = ['Solteiro(a)', 'Casado(a)', 'União estável', 'Divorciado(a)', 'Viúvo(a)'];
+const CAMPOS = ['nome','nascimento','sexo','estado_civil','cpf','profissao','telefone','email','cep','numero','endereco','complemento','bairro','cidade','uf','batizado','data_batismo','membro_desde','observacoes'];
+const OBRIG = ['nome','nascimento','sexo','telefone','cep','endereco','numero','bairro','cidade','uf'];
+const fichaCompleta = m => !!m && OBRIG.every(k => m[k] != null && String(m[k]).trim() !== '') && !!m.aceite_em;
+function camposFicha(m, p, o = {}){
+  const v = k => esc(m[k] ?? '');
+  const sel = (k, ops) => '<select id="' + p + k + '"><option value="">Selecione</option>' + ops.map(x => '<option' + (m[k] === x ? ' selected' : '') + '>' + x + '</option>').join('') + '</select>';
+  const f = (k, l, extra = '') => '<label class="fld">' + l + '<input id="' + p + k + '" value="' + v(k) + '" ' + extra + '></label>';
+  const sec = t => '<h3 style="font-size:16px;font-weight:800;margin:10px 0 0;color:var(--or2)">' + t + '</h3>';
+  return sec('Dados pessoais') + (o.semNomeTel ? '' : f('nome', 'Nome completo *', 'autocomplete="name"')) +
+    '<div class="f2">' + f('nascimento', 'Data de nascimento *', 'type="date"') + '<label class="fld">Sexo *' + sel('sexo', SEXOS) + '</label></div>' +
+    '<div class="f2"><label class="fld">Estado civil' + sel('estado_civil', ESTADOS) + '</label>' + f('cpf', 'CPF', 'inputmode="numeric" placeholder="000.000.000-00"') + '</div>' +
+    f('profissao', 'Profissão') +
+    sec('Contato') + '<div class="f2">' + (o.semNomeTel ? '' : f('telefone', 'WhatsApp *', 'inputmode="tel" autocomplete="tel" placeholder="(66) 99999-9999"')) + f('email', 'E-mail', 'type="email" inputmode="email" autocomplete="email"') + '</div>' +
+    sec('Endereço') + '<div class="f2">' + f('cep', 'CEP *', 'inputmode="numeric" autocomplete="postal-code" placeholder="78700-000" data-cep="' + p + '"') + f('numero', 'Número *') + '</div>' + f('endereco', 'Rua / avenida *', 'autocomplete="address-line1"') +
+    '<div class="f2">' + f('complemento', 'Complemento') + f('bairro', 'Bairro *') + '</div><div class="f2">' + f('cidade', 'Cidade *') + f('uf', 'UF *', 'maxlength="2" style="text-transform:uppercase"') + '</div>' +
+    sec('Vida na igreja') + '<div class="f2"><label class="fld">Batizado(a) nas águas?<select id="' + p + 'batizado"><option value="">Selecione</option><option value="true"' + (m.batizado === true ? ' selected' : '') + '>Sim</option><option value="false"' + (m.batizado === false ? ' selected' : '') + '>Não</option></select></label>' + f('data_batismo', 'Data do batismo', 'type="date"') + '</div>' +
+    f('membro_desde', 'Frequenta a IGL desde', 'type="date"') +
+    '<label class="fld">Observações<textarea id="' + p + 'observacoes">' + v('observacoes') + '</textarea></label>';
+}
+function lerFicha(p){
+  const d = {};
+  CAMPOS.forEach(k => { const el = document.getElementById(p + k); if (el) d[k] = el.value.trim(); });
+  if (d.uf) d.uf = d.uf.toUpperCase();
+  if ('batizado' in d) d.batizado = d.batizado === '' ? null : d.batizado === 'true';
+  return d;
+}
+const fichaBanco = d => { const o = { ...d }; ['nascimento','data_batismo','membro_desde'].forEach(k => { if (k in o && !o[k]) o[k] = null; }); return o; };
+async function buscarCep(el){
+  const cep = el.value.replace(/\D/g, ''); if (cep.length !== 8) return;
+  const p = el.dataset.cep;
+  try {
+    const r = await fetch('https://viacep.com.br/ws/' + cep + '/json/').then(x => x.json());
+    if (r.erro) return;
+    const put = (k, v) => { const i = document.getElementById(p + k); if (i && !i.value && v) i.value = v; };
+    put('endereco', r.logradouro); put('bairro', r.bairro); put('cidade', r.localidade); put('uf', r.uf);
+    document.getElementById(p + 'numero')?.focus();
+  } catch(e){}
+}
+function telaFicha(){
+  const m = eu || { nome: conta.nome || '', email: conta.email && !conta.email.endsWith('@' + DOMINIO) ? conta.email : '' };
+  const editando = !!(eu && fichaCompleta(eu));
+  return '<div class="ficha"><header class="fhd">' + marca('mini') + '<div><b>Igreja Geração Livre</b><small>' + (editando ? 'Meu cadastro' : 'Ficha de membro: preencha para continuar') + '</small></div></header>' +
+    '<form id="fficha" class="card" style="display:flex;flex-direction:column;gap:12px" autocomplete="on">' +
+    (editando ? '' : '<p style="margin:0;color:var(--mu2)">Bem-vindo! Antes de entrar, complete seus dados. Os campos com * são obrigatórios.' + (st.vazio ? ' Como este é o primeiro cadastro, você será o administrador do sistema.' : ' Depois um administrador aprova seu acesso.') + '</p>') +
+    camposFicha(m, 'f_') +
+    '<label class="chk" style="align-items:flex-start;margin-top:6px"><input type="checkbox" id="f_aceite"' + (eu && eu.aceite_em ? ' checked' : '') + '> <span>Autorizo a Igreja Geração Livre a guardar e usar estes dados somente para a gestão da igreja, conforme a LGPD. *</span></label>' +
+    '<div id="ferr"></div><div class="mf">' + (editando ? '<button type="button" class="btn" data-act="cancelarFicha">Cancelar</button>' : '<button type="button" class="btn" data-act="sair">Sair</button>') +
+    '<button type="button" class="btn pri" data-act="salvarFicha">Salvar cadastro</button></div></form></div>';
+}
+function telaAguardando(){
+  return '<div class="ficha" style="max-width:540px;text-align:center;align-items:center;padding-top:8vh">' + marca('media') +
+    '<h1 style="font-size:30px;font-weight:900">Cadastro enviado</h1><p style="margin:0;color:var(--mu2);font-size:16px">Olá, ' + esc((eu?.nome || '').split(' ')[0]) + '! Seu cadastro está aguardando a aprovação de um administrador da igreja. Assim que for aprovado, os módulos do seu ministério aparecem aqui.</p>' +
+    '<div class="row" style="justify-content:center;margin-top:10px"><button class="btn pri" data-act="reverificar">Verificar de novo</button><button class="btn" data-act="meuCadastro">Ver meu cadastro</button><button class="btn" data-act="sair">Sair</button></div></div>';
 }
 const erroLogin = t => { const e = $('#lerr'); if (e) e.innerHTML = '<div class="err">' + esc(t) + '</div>'; };
 function ocupado(sel, sim){ const b = $(sel); if (b) { b.disabled = sim; b.style.opacity = sim ? .6 : 1; } }
@@ -390,39 +467,54 @@ async function fazerLogin(e){
   const u = $('#lu').value.trim().toLowerCase(), s = $('#ls').value;
   if (!u || !s) return erroLogin('Informe usuário e senha.');
   ocupado('[data-act=login]', true);
-  try { const r = await q(sb.auth.signInWithPassword({ email: emailDe(u), password: s })); await entrar(r.user.id); }
+  try { const r = await q(sb.auth.signInWithPassword({ email: emailDe(u), password: s })); await entrar(r.user); }
   catch(err){ erroLogin(erroMsg(err)); }
   ocupado('[data-act=login]', false);
 }
-async function criarPrimeiro(){
-  const nome = $('#pnm').value.trim(), u = $('#pus').value.trim().toLowerCase(), s = $('#pss').value;
-  if (!nome || !u) return erroLogin('Preencha nome e usuário.');
+async function entrarGoogle(){
+  try { await q(sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + location.pathname, queryParams: { prompt: 'select_account' } } })); }
+  catch(err){ erroLogin(/provider is not enabled|Unsupported provider/i.test(err.message || '') ? 'O login com Google ainda não foi ativado.' : erroMsg(err)); }
+}
+async function criarConta(){
+  const u = $('#lu').value.trim().toLowerCase(), s = $('#ls').value;
   if (!/^[a-z0-9._-]{3,}$/.test(u)) return erroLogin('Usuário: mínimo 3 caracteres, só letras, números, ponto, hífen ou sublinhado.');
   if (s.length < 6) return erroLogin('A senha precisa de ao menos 6 caracteres.');
-  if (s !== $('#pss2').value) return erroLogin('As senhas não conferem.');
-  ocupado('[data-act=primeiro]', true);
+  if (s !== $('#ls2').value) return erroLogin('As senhas não conferem.');
+  ocupado('[data-act=criarConta]', true);
   try {
     let r = await q(sb.auth.signUp({ email: emailDe(u), password: s }));
+    if (r.user && r.user.identities && r.user.identities.length === 0) throw new Error('Este usuário já existe.');
     if (!r.session) r = await q(sb.auth.signInWithPassword({ email: emailDe(u), password: s }));
-    await q(sb.rpc('criar_primeiro_master', { p_nome: nome, p_usuario: u }));
-    await entrar(r.user.id);
+    await entrar(r.user);
   } catch(err){ erroLogin(erroMsg(err)); }
-  ocupado('[data-act=primeiro]', false);
+  ocupado('[data-act=criarConta]', false);
 }
-async function entrar(id){
-  eu = { id };
+async function salvarFicha(){
+  const d = lerFicha('f_'), erro = t => { $('#ferr').innerHTML = '<div class="err">' + esc(t) + '</div>'; };
+  d.aceite = $('#f_aceite').checked; d.usuario = conta.usuario || '';
+  const falta = OBRIG.filter(k => !d[k]);
+  document.querySelectorAll('#fficha input, #fficha select').forEach(el => el.style.borderColor = '');
+  if (falta.length) { falta.forEach(k => { const el = document.getElementById('f_' + k); if (el) el.style.borderColor = '#FF9B8A'; }); return erro('Preencha os campos obrigatórios (*).'); }
+  if (!d.aceite) return erro('Marque a autorização de uso dos dados.');
+  ocupado('[data-act=salvarFicha]', true);
+  try { await q(sb.rpc('salvar_minha_ficha', { d: fichaBanco(d) })); toast('Cadastro salvo'); st.fase = null; st.vazio = false; await entrar({ id: conta.id, email: conta.email, user_metadata: { full_name: conta.nome } }); }
+  catch(err){ erro(erroMsg(err)); ocupado('[data-act=salvarFicha]', false); }
+}
+async function entrar(user){
+  const md = user.user_metadata || {};
+  conta = { id: user.id, email: user.email || '', nome: md.full_name || md.name || '' };
+  if (conta.email.endsWith('@' + DOMINIO)) conta.usuario = conta.email.split('@')[0];
+  eu = null;
   try { await carregarTudo(); }
   catch(e){
-    const c = lerCache(id);
-    if (c && /conexão/.test(erroMsg(e))) { db = c.db; eu = db.membros.find(m => m.id === id) || null; online = false; toast('Sem internet: usando os dados salvos neste aparelho'); }
-    else { eu = null; telaInicial = 'login'; render(); erroLogin(erroMsg(e)); return; }
+    const c = lerCache(conta.id);
+    if (c && /conexão/.test(erroMsg(e))) { db = c.db; eu = db.membros.find(m => m.id === conta.id) || null; online = false; toast('Sem internet: usando os dados salvos neste aparelho'); }
+    else { conta = null; render(); erroLogin(erroMsg(e)); return; }
   }
-  if (!eu || !eu.ativo) {
-    const msg = !eu ? 'Seu usuário não está cadastrado como membro.' : 'Seu acesso está desativado. Fale com a administração.';
-    try { await sb.auth.signOut(); } catch(e){}
-    eu = null; db = vazio(); telaInicial = 'login'; render(); erroLogin(msg); return;
-  }
-  render(); sincronizar();
+  if (!eu || !fichaCompleta(eu)) { st.fase = 'ficha'; return render(); }
+  if (eu.status === 'pendente') { st.fase = 'aguardando'; return render(); }
+  if (eu.status === 'inativo') { try { await sb.auth.signOut(); } catch(e){} conta = null; eu = null; db = vazio(); render(); erroLogin('Seu acesso está desativado. Fale com a administração.'); return; }
+  st.fase = null; render(); sincronizar();
 }
 
 /* ---------- INÍCIO ---------- */
@@ -431,11 +523,11 @@ function telaInicio(){
   const cards = [];
   if (temCantina(eu)) {
     const vh = db.vendas.filter(v => v.data === hoje() && (ehCoord(eu) || v.membroId === eu.id)), cx = caixaAberto();
-    cards.push('<button class="mod" data-go="cantina"><span class="ic">' + ic('cup',24) + '</span><h3>Cantina</h3><p>' + (ehCoord(eu) ? 'Coordenador: vendas, despesas, estoque e análises.' : 'Vendedor: caixa e vendas.') + '</p><p>' + (cx ? '<span class="tag t-ok">Caixa aberto · ' + esc(cx.evento) + '</span>' : '<span class="tag t-mu">Caixa fechado</span>') + '</p><p><b class="or">' + brl(soma(vh,'total')) + '</b> ' + (ehCoord(eu) ? 'vendidos hoje' : 'vendidos por você hoje') + ' · ' + vh.length + ' vendas</p></button>');
+    cards.push('<button class="mod" data-go="cantina"><img src="' + LOGO_R + '" alt="" style="width:56px;height:56px;border-radius:50%"><h3>Cantina Amor à Casa</h3><p>' + (ehCoord(eu) ? 'Coordenador: vendas, despesas, estoque e análises.' : 'Vendedor: caixa e vendas.') + '</p><p>' + (cx ? '<span class="tag t-ok">Caixa aberto · ' + esc(cx.evento) + '</span>' : '<span class="tag t-mu">Caixa fechado</span>') + '</p><p><b class="or">' + brl(soma(vh,'total')) + '</b> ' + (ehCoord(eu) ? 'vendidos hoje' : 'vendidos por você hoje') + ' · ' + vh.length + ' vendas</p></button>');
   }
-  if (ehMaster(eu)) cards.push('<button class="mod" data-go="admin"><span class="ic">' + ic('users',24) + '</span><h3>Membros e acessos</h3><p>Cadastre membros, defina senhas e ministérios.</p><p><b class="or">' + db.membros.filter(m => m.ativo).length + '</b> membros ativos</p></button>');
+  if (ehMaster(eu)) cards.push('<button class="mod" data-go="admin"><span class="ic">' + ic('users',24) + '</span><h3>Membros e acessos</h3><p>Fichas, aprovações, senhas e ministérios.</p><p><b class="or">' + db.membros.filter(m => m.ativo).length + '</b> membros ativos' + (db.membros.some(m => m.status === 'pendente') ? ' · <span class="tag t-wa">' + db.membros.filter(m => m.status === 'pendente').length + ' aguardando aprovação</span>' : '') + '</p></button>');
   meus.filter(m => !m.modulo).forEach(m => cards.push('<div class="mod off"><span class="ic">' + ic('lock',22) + '</span><h3>' + esc(m.nome) + '</h3><p>Módulo em construção.</p></div>'));
-  return '<div class="hd"><div><h1>Bem-vindo, ' + esc(eu.nome.split(' ')[0]) + '</h1><p>Seus ministérios: ' + (meus.length ? meus.map(m => esc(m.nome)).join(', ') : 'nenhum ainda') + '</p></div></div>' +
+  return '<div class="hd"><div><h1>Bem-vindo, ' + esc(eu.nome.split(' ')[0]) + '</h1><p>Igreja Geração Livre · seus ministérios: ' + (meus.length ? meus.map(m => esc(m.nome)).join(', ') : 'nenhum ainda') + '</p></div></div>' +
     (cards.length ? '<div class="mods">' + cards.join('') + '</div>' : '<div class="card empty">Nenhum módulo liberado para você ainda.<br>Peça à administração para incluir você em um ministério.</div>');
 }
 
@@ -445,12 +537,14 @@ function telaAdmin(){
   let corpo = '';
   if (st.tabA === 'membros') {
     const q = st.busca.toLowerCase();
-    const lista = db.membros.filter(m => !q || (m.nome + ' ' + m.usuario).toLowerCase().includes(q)).sort((a,b) => a.nome.localeCompare(b.nome));
+    const fm = st.fM || 'todos', cont = k => db.membros.filter(m => k === 'todos' || m.status === k).length;
+    const lista = db.membros.filter(m => (fm === 'todos' || m.status === fm) && (!q || (m.nome + ' ' + m.usuario + ' ' + (m.telefone || '')).toLowerCase().includes(q))).sort((a,b) => (a.status === 'pendente' ? 0 : 1) - (b.status === 'pendente' ? 0 : 1) || a.nome.localeCompare(b.nome));
     corpo = '<div class="row"><input class="fld" id="busca" placeholder="Buscar membro…" value="' + esc(st.busca) + '" aria-label="Buscar membro" style="flex:1 1 220px;min-height:44px;padding:0 14px;border-radius:10px;border:1px solid var(--bd2);background:var(--sf);font-size:16px"><button class="btn pri" data-act="membro">+ Novo membro</button></div>' +
-    '<div class="card scroll" style="padding:6px 12px"><table class="stack"><thead><tr><th>Nome</th><th>Usuário</th><th>Ministérios</th><th>Perfil</th><th>Status</th><th></th></tr></thead><tbody>' +
-    (lista.map(m => '<tr><td><b>' + esc(m.nome) + '</b>' + (m.telefone ? '<br><small style="color:var(--mu)">' + esc(m.telefone) + '</small>' : '') + '</td><td>' + esc(m.usuario) + '</td><td><div class="chips">' +
+    pills([['todos','Todos (' + cont('todos') + ')'],['pendente','Aguardando (' + cont('pendente') + ')'],['ativo','Ativos (' + cont('ativo') + ')'],['inativo','Inativos (' + cont('inativo') + ')']], fm, 'fm') +
+    '<div class="card scroll" style="padding:6px 12px"><table class="stack"><thead><tr><th>Nome</th><th>Login</th><th>Ministérios</th><th>Perfil</th><th>Status</th><th></th></tr></thead><tbody>' +
+    (lista.map(m => '<tr><td><b>' + esc(m.nome) + '</b>' + (m.telefone ? '<br><small style="color:var(--mu)">' + esc(m.telefone) + '</small>' : '') + '</td><td>' + esc(m.usuario || 'Google') + '</td><td><div class="chips">' +
       (db.ministerios.filter(x => m.ministerios.includes(x.id)).map(x => '<span class="tag ' + (x.modulo ? 't-or' : 't-mu') + '">' + esc(x.nome) + (x.modulo === 'cantina' ? ' · ' + (m.papeis[x.id] || 'vendedor') : '') + '</span>').join('') || '<span style="color:var(--mu)">—</span>') +
-      '</div></td><td>' + (m.master ? '<span class="tag t-or">Master</span>' : 'Membro') + '</td><td>' + (m.ativo ? '<span class="tag t-ok">Ativo</span>' : '<span class="tag t-er">Inativo</span>') + '</td><td class="n"><button class="btn sm" data-act="membro" data-id="' + m.id + '">Editar</button></td></tr>').join('') || '<tr><td colspan="6" class="empty">Nenhum membro encontrado.</td></tr>') +
+      '</div></td><td>' + (m.master ? '<span class="tag t-or">Master</span>' : 'Membro') + '</td><td>' + ({ ativo: '<span class="tag t-ok">Ativo</span>', pendente: '<span class="tag t-wa">Aguardando aprovação</span>', inativo: '<span class="tag t-er">Inativo</span>' }[m.status] || '') + '</td><td class="n"><button class="btn sm" data-act="membro" data-id="' + m.id + '">Editar</button></td></tr>').join('') || '<tr><td colspan="6" class="empty">Nenhum membro encontrado.</td></tr>') +
     '</tbody></table></div>';
   } else if (st.tabA === 'ministerios') {
     corpo = '<div class="row"><button class="btn pri" data-act="ministerio">+ Novo ministério</button></div><div class="card list">' +
@@ -459,7 +553,7 @@ function telaAdmin(){
       '<p style="margin:0;color:var(--mu);font-size:13px">O ministério <b>Cantina</b> é o que libera o módulo Cantina. Inclua os membros nele pela aba Membros.</p>';
   } else {
     corpo = '<div class="grid2"><div class="card"><h2>Cópia dos dados</h2><p style="margin:0 0 12px;color:var(--mu);font-size:14px">Os dados ficam no Supabase. Aqui você copia, em texto, tudo o que está carregado (últimos 400 dias) para guardar onde quiser.</p><button class="btn" data-act="backup">Ver / copiar dados</button></div>' +
-      '<div class="card"><h2>Sistema</h2><p style="margin:0;color:var(--mu);font-size:14px">Versão ' + VERSAO + ' · ' + db.membros.length + ' membros · ' + db.produtos.length + ' itens · ' + db.vendas.length + ' vendas carregadas</p><div class="row" style="margin-top:12px"><button class="btn" data-act="recarregar">Recarregar dados</button></div></div></div>';
+      '<div class="card"><h2>Sistema</h2><p style="margin:0;color:var(--mu);font-size:14px">IGL · Sistema da Igreja · versão ' + VERSAO + ' · ' + db.membros.length + ' membros · ' + db.produtos.length + ' itens · ' + db.vendas.length + ' vendas carregadas</p><div class="row" style="margin-top:12px"><button class="btn" data-act="recarregar">Recarregar dados</button></div></div></div>';
   }
   return '<div class="hd"><div><h1>Membros e acessos</h1><p>Somente usuários master veem esta área.</p></div></div>' +
     '<div class="tabs" role="tablist">' + tabs.map(([k,l]) => '<button class="tab' + (st.tabA === k ? ' on' : '') + '" data-taba="' + k + '">' + l + '</button>').join('') + '</div>' + corpo;
@@ -472,7 +566,7 @@ function telaCantina(){
   if (!tabs.some(t => t[0] === st.tabC)) st.tabC = 'caixa';
   const corpo = { caixa: cCaixa, lanc: cLanc, estoque: cEstoque, anal: cAnalises }[st.tabC]();
   const sub = { caixa: 'Abertura e fechamento do caixa do culto ou evento', lanc: coord ? 'Receitas (vendas) e saídas (despesas)' : 'Suas vendas', estoque: 'Itens à venda e estoque de revenda', anal: 'Desempenho financeiro e métricas do negócio' }[st.tabC];
-  return '<div class="hd"><div><h1>Cantina</h1><p>' + sub + '</p></div>' +
+  return '<div class="hd"><div style="display:flex;gap:12px;align-items:center"><img src="' + LOGO_R + '" alt="Cantina Amor à Casa" style="width:54px;height:54px;border-radius:50%;flex:none"><div><h1>Cantina Amor à Casa</h1><p>' + sub + '</p></div></div>' +
     '<div class="row">' + (coord ? '<button class="btn" data-act="despesa">− Despesa</button>' : '') + '<button class="btn pri" data-act="venda">+ Venda</button></div></div>' +
     '<div class="tabs" role="tablist">' + tabs.map(([k,l]) => '<button class="tab' + (st.tabC === k ? ' on' : '') + '" data-tabc="' + k + '">' + l + '</button>').join('') + '</div>' + corpo;
 }
@@ -789,7 +883,7 @@ function modalCompras(){
 
 /* ---- Membro / ministério ---- */
 function modalMembro(id){
-  const m = db.membros.find(x => x.id === id) || { nome: '', usuario: '', telefone: '', master: false, ativo: true, ministerios: [], papeis: {} };
+  const m = db.membros.find(x => x.id === id) || { nome: '', usuario: '', telefone: '', master: false, status: 'ativo', ativo: true, ministerios: [], papeis: {} };
   const proprio = id === eu.id;
   abrir(cab(id ? 'Editar membro' : 'Novo membro') +
     '<label class="fld">Nome completo<input id="mnome" value="' + esc(m.nome) + '"></label>' +
@@ -799,7 +893,8 @@ function modalMembro(id){
     db.ministerios.map(x => '<div><label class="chk"><input type="checkbox" class="mmin" value="' + x.id + '"' + (m.ministerios.includes(x.id) ? ' checked' : '') + '> ' + esc(x.nome) + (x.modulo ? ' <span class="tag t-or">módulo</span>' : '') + '</label>' +
       (x.modulo === 'cantina' ? '<select class="mpapel" data-min="' + x.id + '" aria-label="Papel na cantina" style="min-height:40px;border-radius:10px;border:1px solid var(--bd2);background:#0E0E0E;padding:0 10px;font-size:15px;margin-left:30px"><option value="vendedor"' + ((m.papeis || {})[x.id] !== 'coordenador' ? ' selected' : '') + '>Vendedor (caixa e vendas)</option><option value="coordenador"' + ((m.papeis || {})[x.id] === 'coordenador' ? ' selected' : '') + '>Coordenador (tudo da cantina)</option></select>' : '') + '</div>').join('') + '</div></div>' +
     '<label class="chk"><input type="checkbox" id="mmaster"' + (m.master ? ' checked' : '') + (proprio ? ' disabled' : '') + '> Usuário master (gerencia membros e acessos)</label>' +
-    '<label class="chk"><input type="checkbox" id="mativo"' + (m.ativo ? ' checked' : '') + (proprio ? ' disabled' : '') + '> Acesso ativo</label>' +
+    '<label class="fld">Situação<select id="mstatus"' + (proprio ? ' disabled' : '') + '>' + [['ativo','Ativo (acesso liberado)'],['pendente','Aguardando aprovação'],['inativo','Inativo (sem acesso)']].map(([k,l]) => '<option value="' + k + '"' + (m.status === k ? ' selected' : '') + '>' + l + '</option>').join('') + '</select></label>' +
+    '<details class="card" style="padding:14px"' + (id && m.status === 'pendente' ? ' open' : '') + '><summary style="cursor:pointer;font-weight:700">Ficha cadastral' + (id ? (fichaCompleta(m) ? '' : ' <span class="tag t-wa">incompleta</span>') : ' (o membro completa no primeiro acesso)') + '</summary><div style="display:flex;flex-direction:column;gap:12px;margin-top:8px">' + camposFicha(m, 'm_', { semNomeTel: true }) + '</div></details>' +
     '<div id="merr"></div><div class="mf"><button class="btn" data-act="fechar">Cancelar</button><button class="btn pri" data-act="salvarMembro" data-id="' + (id || '') + '">Salvar membro</button></div>');
 }
 async function salvarMembro(id){
@@ -811,7 +906,8 @@ async function salvarMembro(id){
   if (!id && senha.length < 6) return erro('A senha precisa de ao menos 6 caracteres.');
   if (id && senha && senha.length < 6) return erro('A nova senha precisa de ao menos 6 caracteres.');
   const proprio = id === eu.id, antigo = db.membros.find(x => x.id === id);
-  const master = proprio ? antigo.master : $('#mmaster').checked, ativo = proprio ? antigo.ativo : $('#mativo').checked;
+  const master = proprio ? antigo.master : $('#mmaster').checked, status = proprio ? antigo.status : $('#mstatus').value, ativo = status === 'ativo';
+  const ficha = fichaBanco(lerFicha('m_')); Object.keys(ficha).forEach(k => { if (!id && (ficha[k] === '' || ficha[k] == null)) delete ficha[k]; });
   if (id && !db.membros.some(x => x.id !== id && x.master && x.ativo) && !(master && ativo)) return erro('O sistema precisa de ao menos um master ativo.');
   const papel = mid => document.querySelector('.mpapel[data-min="' + mid + '"]')?.value || 'vendedor';
   const vinc = mid => [...document.querySelectorAll('.mmin:checked')].map(c => ({ membro_id: mid, ministerio_id: c.value, papel: papel(c.value) }));
@@ -824,9 +920,9 @@ async function salvarMembro(id){
       const r = await q(tmp.auth.signUp({ email: emailDe(usuario), password: senha }));
       if (!r.user || (r.user.identities && r.user.identities.length === 0)) throw new Error('Este usuário já existe.');
       mid = r.user.id;
-      await q(sb.from('membros').insert({ id: mid, nome, usuario, telefone: $('#mtel').value.trim(), master, ativo }));
+      await q(sb.from('membros').insert({ ...ficha, id: mid, nome, usuario, telefone: $('#mtel').value.trim(), master, status }));
     } else {
-      await q(sb.from('membros').update({ nome, telefone: $('#mtel').value.trim(), master, ativo }).eq('id', id));
+      await q(sb.from('membros').update({ ...ficha, nome, telefone: $('#mtel').value.trim(), master, status }).eq('id', id));
       await q(sb.from('membro_ministerios').delete().eq('membro_id', id));
       if (senha) await q(sb.rpc('redefinir_senha', { p_membro: id, p_senha: senha }));
     }
@@ -870,9 +966,15 @@ function modalBackup(){ abrir(cab('Backup dos dados') + '<p style="margin:0;font
    ========================================================= */
 const ACOES = {
   login(){ fazerLogin(); },
-  primeiro(){ criarPrimeiro(); },
+  google(){ entrarGoogle(); },
+  criarConta(){ criarConta(); },
+  modo(){ st.modo = st.modo === 'criar' ? 'entrar' : 'criar'; render(); },
+  salvarFicha(){ salvarFicha(); },
+  meuCadastro(){ st.fase = 'ficha'; render(); },
+  cancelarFicha(){ st.fase = eu && eu.status === 'pendente' ? 'aguardando' : null; render(); },
+  reverificar(){ entrar({ id: conta.id, email: conta.email, user_metadata: { full_name: conta.nome } }); },
   sair(){ const n = pendentes().length;
-    const sairJa = async () => { try { await sb.auth.signOut(); } catch(e){} eu = null; db = vazio(); store.del(KEY_CACHE); telaInicial = 'login'; fechar(); render(); };
+    const sairJa = async () => { try { await sb.auth.signOut(); } catch(e){} eu = null; conta = null; st.fase = null; st.modo = 'entrar'; st.view = 'inicio'; db = vazio(); store.del(KEY_CACHE); telaInicial = 'login'; fechar(); render(); };
     if (n) confirmar('Há ' + n + ' venda(s) ainda não enviadas. Elas ficam guardadas neste aparelho e serão enviadas quando você entrar de novo com internet. Sair mesmo assim?', sairJa, 'Sair'); else sairJa(); },
   recarregar(){ atualizarDados().then(() => toast('Dados atualizados')); },
   irCaixa(){ fechar(); st.view = 'cantina'; st.tabC = 'caixa'; render(); },
@@ -921,7 +1023,7 @@ const ACOES = {
   async copiar(el){ const t = $('#' + el.dataset.alvo); t.select(); try { await navigator.clipboard.writeText(t.value); toast('Copiado'); } catch(e){ toast('Selecionado: use Ctrl+C / Copiar'); } }
 };
 document.addEventListener('click', e => {
-  const el = e.target.closest('[data-act],[data-go],[data-tabc],[data-taba],[data-perl],[data-tipol],[data-pera],[data-fe],[data-add],[data-menos],[data-forma],[data-fundo]');
+  const el = e.target.closest('[data-act],[data-go],[data-tabc],[data-taba],[data-perl],[data-tipol],[data-pera],[data-fe],[data-fm],[data-add],[data-menos],[data-forma],[data-fundo]');
   if (!el) return;
   const d = el.dataset;
   if (d.fundo && e.target === el) return fechar();
@@ -934,6 +1036,7 @@ document.addEventListener('click', e => {
   if (d.tipol) { st.tipoL = d.tipol; return render(); }
   if (d.pera) { st.perA = d.pera; return render(); }
   if (d.fe) { st.fE = d.fe; return render(); }
+  if (d.fm) { st.fM = d.fm; return render(); }
   if (d.add) { guardaCamposVenda(); carrinho[d.add] = (carrinho[d.add] || 0) + 1; return corpoVenda(); }
   if (d.menos) { guardaCamposVenda(); carrinho[d.menos]--; if (carrinho[d.menos] <= 0) delete carrinho[d.menos]; return corpoVenda(); }
   if (d.forma) { guardaCamposVenda(); st.vforma = d.forma; return corpoVenda(); }
@@ -943,12 +1046,13 @@ document.addEventListener('input', e => {
   if (e.target.id === 'busca') { st.busca = e.target.value; const pos = e.target.selectionStart; render(); const b = $('#busca'); b.focus(); b.setSelectionRange(pos, pos); }
   if (e.target.id === 'vbusca') { guardaCamposVenda(); st.vbusca = e.target.value; corpoVenda(); const b = $('#vbusca'); b.focus(); b.setSelectionRange(b.value.length, b.value.length); }
   if (e.target.id === 'pcusto' || e.target.id === 'ppreco') calcMargem();
+  if (e.target.dataset && e.target.dataset.cep) buscarCep(e.target);
   if (e.target.id === 'cxcont') { const cx = caixaAberto(); if (cx) { const r = resumoCaixa(cx), d = numIn(e.target.value) - r.esperado; $('#cxdif').innerHTML = 'Dinheiro esperado: <b>' + brl(r.esperado) + '</b> · ' + (e.target.value.trim() === '' ? '' : Math.abs(d) < 0.005 ? '<b class="up">conferido</b>' : '<b class="' + (d > 0 ? 'up' : 'dn') + '">' + (d > 0 ? 'sobra de ' : 'falta de ') + brl(Math.abs(d)) + '</b>'); } }
 });
 document.addEventListener('change', e => {
   if (e.target.id === 'prev') $('#prevbox').style.display = e.target.checked ? 'flex' : 'none';
   if (e.target.id === 'dcat') $('#dcompra').style.display = e.target.value === CAT_REVENDA ? 'flex' : 'none'; });
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#modal').innerHTML) fechar(); if (e.key === 'Enter' && (e.target.id === 'lu' || e.target.id === 'ls')) { e.preventDefault(); fazerLogin(); } if (e.key === 'Enter' && e.target.id === 'pss2') { e.preventDefault(); criarPrimeiro(); } });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#modal').innerHTML) fechar(); if (e.key === 'Enter' && (e.target.id === 'lu' || e.target.id === 'ls') && st.modo !== 'criar') { e.preventDefault(); fazerLogin(); } if (e.key === 'Enter' && e.target.id === 'ls2') { e.preventDefault(); criarConta(); } });
 
 /* =========================================================
    INÍCIO
@@ -959,9 +1063,10 @@ document.addEventListener('keydown', e => { if (e.key === 'Escape' && $('#modal'
   if (!sb) { telaInicial = 'semlib'; return render(); }
   try {
     const { data } = await sb.auth.getSession();
-    if (data && data.session) return entrar(data.session.user.id);
+    if (data && data.session) return entrar(data.session.user);
   } catch(e){}
-  try { telaInicial = (await q(sb.rpc('sistema_vazio'))) ? 'primeiro' : 'login'; } catch(e){ telaInicial = 'login'; }
+  telaInicial = 'login';
+  try { st.vazio = await q(sb.rpc('sistema_vazio')); } catch(e){}
   render();
 })();
 }

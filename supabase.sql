@@ -1,5 +1,5 @@
 -- =====================================================================
---  Amor à Casa · Sistema IGL — banco de dados (Supabase)
+--  Igreja Geração Livre (IGL) · Sistema da Igreja — banco de dados (Supabase)
 --  Rode este arquivo inteiro uma vez no SQL Editor do projeto.
 --  Pode rodar de novo sem perder dados (usa IF NOT EXISTS / OR REPLACE).
 -- =====================================================================
@@ -25,6 +25,37 @@ create table if not exists public.membros (
   ativo     boolean not null default true,
   criado_em timestamptz not null default now()
 );
+
+-- ficha cadastral (v2): status de aprovação e dados pessoais
+alter table public.membros alter column usuario drop not null;
+alter table public.membros add column if not exists status text not null default 'ativo';
+alter table public.membros drop constraint if exists membros_status_check;
+alter table public.membros add constraint membros_status_check check (status in ('pendente','ativo','inativo'));
+alter table public.membros add column if not exists email         text not null default '';
+alter table public.membros add column if not exists nascimento    date;
+alter table public.membros add column if not exists sexo          text not null default '';
+alter table public.membros add column if not exists estado_civil  text not null default '';
+alter table public.membros add column if not exists cpf           text not null default '';
+alter table public.membros add column if not exists cep           text not null default '';
+alter table public.membros add column if not exists endereco      text not null default '';
+alter table public.membros add column if not exists numero        text not null default '';
+alter table public.membros add column if not exists complemento   text not null default '';
+alter table public.membros add column if not exists bairro        text not null default '';
+alter table public.membros add column if not exists cidade        text not null default '';
+alter table public.membros add column if not exists uf            text not null default '';
+alter table public.membros add column if not exists batizado      boolean;
+alter table public.membros add column if not exists data_batismo  date;
+alter table public.membros add column if not exists membro_desde  date;
+alter table public.membros add column if not exists profissao     text not null default '';
+alter table public.membros add column if not exists observacoes   text not null default '';
+alter table public.membros add column if not exists aceite_em     timestamptz;
+alter table public.membros add column if not exists atualizado_em timestamptz;
+
+-- a coluna "ativo" acompanha o status
+create or replace function public.trg_membro_status() returns trigger
+language plpgsql as $$ begin new.ativo := (new.status = 'ativo'); return new; end $$;
+drop trigger if exists membro_status on public.membros;
+create trigger membro_status before insert or update on public.membros for each row execute function public.trg_membro_status();
 
 create table if not exists public.membro_ministerios (
   membro_id     uuid not null references public.membros(id) on delete cascade,
@@ -121,12 +152,12 @@ grant select, insert, update, delete on all tables in schema public to authentic
 -- ---------------------------------------------------------------------
 create or replace function public.membro_ativo() returns boolean
 language sql stable security definer set search_path = public as $$
-  select exists (select 1 from membros where id = auth.uid() and ativo);
+  select exists (select 1 from membros where id = auth.uid() and status = 'ativo');
 $$;
 
 create or replace function public.eh_master() returns boolean
 language sql stable security definer set search_path = public as $$
-  select exists (select 1 from membros where id = auth.uid() and ativo and master);
+  select exists (select 1 from membros where id = auth.uid() and status = 'ativo' and master);
 $$;
 
 create or replace function public.papel_cantina() returns text
@@ -134,7 +165,7 @@ language sql stable security definer set search_path = public as $$
   select mm.papel
     from membro_ministerios mm
     join ministerios mi on mi.id = mm.ministerio_id and mi.modulo = 'cantina'
-    join membros m on m.id = mm.membro_id and m.ativo
+    join membros m on m.id = mm.membro_id and m.status = 'ativo'
    where mm.membro_id = auth.uid()
    limit 1;
 $$;
@@ -174,7 +205,8 @@ create policy min_ins on public.ministerios for insert with check (eh_master());
 create policy min_upd on public.ministerios for update using (eh_master());
 create policy min_del on public.ministerios for delete using (eh_master() and modulo is null);
 
-create policy mem_sel on public.membros for select using (membro_ativo() or id = auth.uid());
+-- fichas: cada um vê a própria; o master vê todas (nomes para os demais vêm de nomes_membros)
+create policy mem_sel on public.membros for select using (id = auth.uid() or eh_master());
 create policy mem_ins on public.membros for insert with check (eh_master());
 create policy mem_upd on public.membros for update using (eh_master());
 
@@ -313,6 +345,45 @@ begin
   select auth.uid(), id, 'coordenador' from ministerios where modulo = 'cantina';
 end $$;
 
+-- o próprio membro preenche ou atualiza a ficha; o primeiro cadastro do sistema vira master
+create or replace function public.salvar_minha_ficha(d jsonb) returns text
+language plpgsql security definer set search_path = public as $$
+declare primeiro boolean; v_email text; v_usuario text; faltando text;
+begin
+  if auth.uid() is null then raise exception 'Sessão inválida.'; end if;
+  select string_agg(c, ', ') into faltando from unnest(array['nome','nascimento','sexo','telefone','cep','endereco','numero','bairro','cidade','uf']) c
+   where coalesce(trim(d->>c), '') = '';
+  if faltando is not null then raise exception 'Preencha: %', faltando; end if;
+  if coalesce((d->>'aceite')::boolean, false) is not true then raise exception 'É preciso aceitar o uso dos dados.'; end if;
+  primeiro := not exists (select 1 from membros);
+  select email into v_email from auth.users where id = auth.uid();
+  v_usuario := lower(nullif(trim(d->>'usuario'), ''));
+  if v_usuario is not null and v_email is distinct from v_usuario || '@amoracasa-igl.app' then v_usuario := null; end if;
+  insert into membros (id, nome, usuario, email, telefone, nascimento, sexo, estado_civil, cpf, cep, endereco, numero, complemento, bairro, cidade, uf,
+                       batizado, data_batismo, membro_desde, profissao, observacoes, master, status, aceite_em, atualizado_em)
+  values (auth.uid(), trim(d->>'nome'), v_usuario, coalesce(d->>'email', ''), d->>'telefone', (d->>'nascimento')::date, d->>'sexo', coalesce(d->>'estado_civil', ''),
+          coalesce(d->>'cpf', ''), d->>'cep', d->>'endereco', d->>'numero', coalesce(d->>'complemento', ''), d->>'bairro', d->>'cidade', upper(d->>'uf'),
+          (d->>'batizado')::boolean, nullif(d->>'data_batismo', '')::date, nullif(d->>'membro_desde', '')::date, coalesce(d->>'profissao', ''), coalesce(d->>'observacoes', ''),
+          primeiro, case when primeiro then 'ativo' else 'pendente' end, now(), now())
+  on conflict (id) do update set
+    nome = excluded.nome, email = excluded.email, telefone = excluded.telefone, nascimento = excluded.nascimento, sexo = excluded.sexo,
+    estado_civil = excluded.estado_civil, cpf = excluded.cpf, cep = excluded.cep, endereco = excluded.endereco, numero = excluded.numero,
+    complemento = excluded.complemento, bairro = excluded.bairro, cidade = excluded.cidade, uf = excluded.uf, batizado = excluded.batizado,
+    data_batismo = excluded.data_batismo, membro_desde = excluded.membro_desde, profissao = excluded.profissao, observacoes = excluded.observacoes,
+    aceite_em = coalesce(membros.aceite_em, now()), atualizado_em = now();
+  if primeiro then
+    insert into membro_ministerios (membro_id, ministerio_id, papel)
+    select auth.uid(), id, 'coordenador' from ministerios where modulo = 'cantina' on conflict do nothing;
+  end if;
+  return (select status from membros where id = auth.uid());
+end $$;
+
+-- nomes de todos (sem dados pessoais) para quem é membro ativo
+create or replace function public.nomes_membros() returns table (id uuid, nome text)
+language sql stable security definer set search_path = public as $$
+  select m.id, m.nome from membros m where membro_ativo();
+$$;
+
 -- master redefine a senha de um membro
 create or replace function public.redefinir_senha(p_membro uuid, p_senha text) returns void
 language plpgsql security definer set search_path = public, extensions as $$
@@ -326,6 +397,8 @@ revoke execute on function public.excluir_lancamento(text, uuid, text) from anon
 revoke execute on function public.ajustar_estoque(uuid, text, numeric, text) from anon;
 revoke execute on function public.criar_primeiro_master(text, text) from anon;
 revoke execute on function public.redefinir_senha(uuid, text) from anon;
+revoke execute on function public.salvar_minha_ficha(jsonb) from anon;
+revoke execute on function public.nomes_membros() from anon;
 grant execute on function public.sistema_vazio() to anon, authenticated;
 
 -- ---------------------------------------------------------------------
