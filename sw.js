@@ -1,8 +1,8 @@
 /* IGL · Sistema da Igreja — service worker
    Rede primeiro; sem internet usa o que ficou em cache.
    Ao publicar uma versão nova, troque o número de CACHE. */
-const CACHE = 'igl-v3';
-const BASE = ['./', 'index.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
+const CACHE = 'igl-v4';
+const BASE = ['./', 'index.html', 'privacidade.html', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => {
   e.waitUntil(caches.open(CACHE).then(c => c.addAll(BASE)).then(() => self.skipWaiting()));
