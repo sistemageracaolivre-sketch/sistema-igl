@@ -501,3 +501,32 @@ end $$;
 revoke execute on function public.trg_membro_master_guard() from public, anon, authenticated;
 drop trigger if exists membro_master_guard on public.membros;
 create trigger membro_master_guard before update on public.membros for each row execute function public.trg_membro_master_guard();
+
+-- =====================================================================
+--  IGL · migração v4 — confirmação de e-mail
+--  Logins por usuário criados pelo master não têm e-mail real:
+--  nascem já confirmados, sem envio de e-mail.
+-- =====================================================================
+create or replace function public.criar_login(p_usuario text, p_senha text) returns uuid
+language plpgsql security definer set search_path = public, extensions as $$
+declare v_id uuid := gen_random_uuid(); v_email text;
+begin
+  if not eh_master() then raise exception 'Somente usuários master criam logins.'; end if;
+  p_usuario := lower(trim(coalesce(p_usuario, '')));
+  if p_usuario !~ '^[a-z0-9._-]{3,}$' then raise exception 'Usuário: mínimo 3 caracteres, só letras, números, ponto, hífen ou sublinhado.'; end if;
+  if length(coalesce(p_senha, '')) < 6 then raise exception 'A senha precisa de ao menos 6 caracteres.'; end if;
+  v_email := p_usuario || '@amoracasa-igl.app';
+  if exists (select 1 from auth.users where lower(email) = v_email) then raise exception 'Este usuário já existe.'; end if;
+  insert into auth.users (instance_id, id, aud, role, email, encrypted_password, email_confirmed_at,
+                          raw_app_meta_data, raw_user_meta_data, created_at, updated_at,
+                          confirmation_token, recovery_token, email_change_token_new, email_change, email_change_token_current, phone_change, phone_change_token, reauthentication_token)
+  values ('00000000-0000-0000-0000-000000000000', v_id, 'authenticated', 'authenticated', v_email,
+          extensions.crypt(p_senha, extensions.gen_salt('bf')), now(),
+          '{"provider":"email","providers":["email"]}', '{}', now(), now(),
+          '', '', '', '', '', '', '', '');
+  insert into auth.identities (provider_id, user_id, identity_data, provider, last_sign_in_at, created_at, updated_at)
+  values (v_id::text, v_id, jsonb_build_object('sub', v_id::text, 'email', v_email, 'email_verified', true), 'email', now(), now(), now());
+  return v_id;
+end $$;
+revoke execute on function public.criar_login(text, text) from public, anon;
+grant execute on function public.criar_login(text, text) to authenticated;
