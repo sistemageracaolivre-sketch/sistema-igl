@@ -4,7 +4,13 @@
 import webpush from "npm:web-push@3.6.7";
 import { createClient } from "npm:@supabase/supabase-js@2.45.4";
 
-const sb = createClient(Deno.env.get("SUPABASE_URL")!, Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!, {
+function chaveServico(): string {
+  const legada = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY");
+  if (legada) return legada;
+  try { const v = Object.values(JSON.parse(Deno.env.get("SUPABASE_SECRET_KEYS") || "{}")) as string[]; if (v[0]) return v[0]; } catch (_) { /* segue */ }
+  throw new Error("chave de serviço ausente");
+}
+const sb = createClient(Deno.env.get("SUPABASE_URL")!, chaveServico(), {
   auth: { persistSession: false, autoRefreshToken: false },
 });
 const CORS = {
